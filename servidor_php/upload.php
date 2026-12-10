@@ -138,8 +138,8 @@ if (ob_get_level() > 0) {
 }
 
 // 5. Ejecutar Piper mediante popen y hacer streaming por Chunks del audio sintetizado
-$piperBin   = '/home/armando/htdocs/piper/piper/piper';
-$modelPath  = '/home/armando/htdocs/piper/es_MX-claude-high.onnx';
+$piperBin  = dirname(__DIR__) . '/piper/piper';
+$modelPath = dirname(__DIR__) . '/piper/es_MX-claude-high.onnx';
 
 $escapedText = escapeshellarg($textoParaAudio);
 $cmd = "echo $escapedText | $piperBin --model $modelPath --output-raw 2>/dev/null";
