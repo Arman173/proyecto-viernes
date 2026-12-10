@@ -2,74 +2,53 @@
 #include "WifiPantalla.h"
 #include "DetectorVoz.h"
 
+#define BT_DERECHO 14
+
 // Variables globales para guardar la respuesta del servidor
 String ultimoStatus = "";
 String ultimoTexto  = "";
 String ultimoError  = "";
+String ultimoComando= "";
 
-void ejecutarComandosViernes(String texto) {
-  texto.toLowerCase(); // esto es para convertir a minusculas y sea mas fácil
-  tft.fillScreen(FONDO); /*limpiar pantalla*/
+void ejecutarComandosViernes(String comando, String textoTranscrito) {
+  tft.fillScreen(FONDO); // Limpiar pantalla
 
-  // Primer comando - Prender LED
-  if (texto.indexOf("prende") >= 0 && texto.indexOf("led") >= 0) {
-    // Dibujo del LED encendido
+  if (comando == "encender") {
     mostrarLedVirtual(true);
-
     delay(3000);
   }
-  // segundo comando - Apagar LED
-  else if (texto.indexOf("apaga") >= 0 && texto.indexOf("led") >= 0) {
-    // Dibujo del LED apagado
+  else if (comando == "apagar") {
     mostrarLedVirtual(false);
-
     delay(3000);
   }
-  // tercer comando - saludo
-  else if (texto.indexOf("saluda") >= 0 || texto.indexOf("hola") >= 0) {
-    // dibujarCaraNormal();
+  else if (comando == "saludo") {
     tft.setTextColor(TFT_PINK, FONDO);
     imprimirTextoPantalla("¡Hola! Soy Viernes", false);
-
     delay(3000);
   }
-  
-  // cuarto comando - Hora (Mérida, Yucatán)
-  else if ((texto.indexOf("tiempo") >= 0) || (texto.indexOf("hora") >= 0)) {
+  else if (comando == "tiempo") {
     HTTPClient http;
-    
     http.begin(DEFAULT_SERVER_URL "/time.php");
     int httpCode = http.GET();
-    
     if (httpCode == HTTP_CODE_OK) {
-      String horaActual = http.getString(); // Devuelve directamente la hora, ej: "11:09"
-      
+      String horaActual = http.getString();
       Serial.println(horaActual);
       imprimirTextoPantalla(horaActual, false);
     } else {
-      Serial.print("Error HTTP: ");
-      Serial.println(httpCode);
+      imprimirTextoPantalla(textoTranscrito, false);
     }
     http.end();
-
     delay(3000);
   }
-  
-  // quinto comando - Clima
-  else if ((texto.indexOf("clima") >= 0) || (texto.indexOf("Clima") >= 0)) {
+  else if (comando == "clima") {
     HTTPClient http;
     http.begin("https://api.open-meteo.com/v1/forecast?latitude=20.9753&longitude=-89.6169&current_weather=true");
     int httpCode = http.GET();
     if (httpCode == HTTP_CODE_OK) {
       String payload = http.getString();
-
-      // Buscamos primero el bloque exacto del clima actual para evitar confundirlo con las unidades
       int currentWeatherPos = payload.indexOf("\"current_weather\":{");
-      
-      // A partir de ese bloque, buscamos la temperatura real
       int tempIndex = payload.indexOf("\"temperature\":", currentWeatherPos) + 14;
       int commaIndex = payload.indexOf(",", tempIndex);
-      
       String temperatura = payload.substring(tempIndex, commaIndex) + " C";
       
       tft.setTextSize(3);
@@ -79,15 +58,14 @@ void ejecutarComandosViernes(String texto) {
       textoCentrado(temperatura, 90);
       Serial.print("Temperatura: ");
       Serial.println(temperatura);
+    } else {
+      imprimirTextoPantalla("Clima en Merida", false);
     }
     http.end();
-
     delay(3000);
   }
-  
-  // Si no reconoce el comando
   else {
-    imprimirTextoPantalla("Comando no reconocido", false);
+    imprimirTextoPantalla(textoTranscrito.length() > 0 ? textoTranscrito : "Comando no reconocido", false);
     delay(3000);
   }
 }
@@ -95,8 +73,18 @@ void ejecutarComandosViernes(String texto) {
 void setup() {
     Serial.begin(115200);
 
+    pinMode(BT_DERECHO, INPUT);
+
     // Inicializar pantalla táctil y red Wi-Fi
     configurarPantallaYRed();
+
+    // Inicializar el amplificador MAX98357A
+    if (!iniciarAltavoz()) {
+        Serial.println("Error al iniciar el altavoz MAX98357A");
+    } else {
+        // Ejecutar beep/tono de prueba al arrancar para verificar el MAX98357A
+        reproducirTonePrueba(1500, 1200); // Tono de 800 Hz durante 1 segundo
+    }
 
     // Inicializar el micrófono y el modelo de Edge Impulse
     if (!iniciarDetectorVoz()) {
@@ -124,7 +112,7 @@ void loop() {
         return;
     }
 
-    if (escucharWakeWord("Wake", 0.75)) {
+    if (escucharWakeWord("Wake", 0.75) || !digitalRead(BT_DERECHO)) {
         Serial.println("Escuchando y Grabando 5 segundos....");
 
         // Recibimos el struct con toda la información desacoplada
@@ -134,19 +122,22 @@ void loop() {
         ultimoStatus = respuesta.status;
         ultimoTexto  = respuesta.text;
         ultimoError  = respuesta.error;
+        ultimoComando = respuesta.comando;
 
         if (respuesta.exito) {
-            Serial.println("=== TRANSCRIPCION EXITOSA ===");
-            Serial.println("Status: " + ultimoStatus);
-            Serial.println("Texto : " + ultimoTexto);
-            Serial.println("=============================");
+            Serial.println("=== PETICION EXITOSA ===");
+            Serial.println("Status  : " + ultimoStatus);
+            Serial.println("Comando : " + ultimoComando);
+            Serial.println("Texto   : " + ultimoTexto);
+            Serial.println("========================");
 
-            ejecutarComandosViernes(ultimoTexto);
+            // Ejecuta visualmente lo que el servidor determinó (el audio ya se reprodujo en streaming)
+            ejecutarComandosViernes(ultimoComando, ultimoTexto);
         } else {
             Serial.println("=== ERROR EN EL PROCESO ===");
-            Serial.println("Status: " + ultimoStatus);
-            Serial.println("Error : " + ultimoError);
-            Serial.println("Codigo HTTP: " + String(respuesta.codigoHttp));
+            Serial.println("Status  : " + ultimoStatus);
+            Serial.println("Error   : " + ultimoError);
+            Serial.println("HTTP Code: " + String(respuesta.codigoHttp));
             Serial.println("===========================");
         }
 

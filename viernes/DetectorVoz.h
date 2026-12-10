@@ -6,6 +6,7 @@
 #include <HTTPClient.h>
 #include <driver/i2s.h>
 #include "Credenciales.h"
+#include "Altavoz.h"
 
 // Biblioteca de viernes de edge pulse
 #include <Viernes_inferencing.h>
@@ -30,6 +31,7 @@ struct RespuestaTranscripcion {
     bool   exito;       // true si status == "success"
     int    codigoHttp;  // Código HTTP devuelto por el servidor
     String status;      // "success" o "error"
+    String comando;     // indica que comando se ejecuto para saber que mostrar en el display
     String text;        // Texto transcrito del audio (ej. "hola viernes")
     String error;       // Descripción del error en caso de fallo
     String rawJson;     // JSON crudo recibido (para depuración si se requiere)
@@ -46,6 +48,31 @@ static size_t   wavDataSize  = 0;
 static int obtener_datos_audio(size_t offset, size_t length, float *out_ptr) {
     numpy::int16_to_float(&audio_buffer[offset], out_ptr, length);
     return 0;
+}
+
+// Decodificador simple de URL encoding para el texto transcrito
+static char h2int(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 0;
+}
+
+static String urlDecode(const String& str) {
+    String encoded = str;
+    encoded.replace("+", " ");
+    String result = "";
+    for (unsigned int i = 0; i < encoded.length(); i++) {
+        char c = encoded[i];
+        if (c == '%' && i + 2 < encoded.length()) {
+            char code0 = encoded[i + 1];
+            char code1 = encoded[i + 2];
+            c = (char)(h2int(code0) * 16 + h2int(code1));
+            i += 2;
+        }
+        result += c;
+    }
+    return result;
 }
 
 // Genera los 44 bytes de cabecera estándar RIFF/WAV (PCM 16-bit Mono)
@@ -266,25 +293,30 @@ bool capturarAudioWAV(CallbackProgresoGrabacion onProgreso = nullptr) {
 
 // Envía el buffer WAV al servidor PHP y devuelve la estructura RespuestaTranscripcion
 RespuestaTranscripcion enviarWAV(const char* serverUrl) {
-
     imprimirTextoPantalla("Procesando solicitud...");
-    RespuestaTranscripcion fallo;
-    fallo.exito      = false;
-    fallo.codigoHttp = -1;
-    fallo.status     = "error";
-    fallo.text       = "";
+    RespuestaTranscripcion resp;
+    resp.exito      = false;
+    resp.codigoHttp = -1;
+    resp.status     = "error";
+    resp.comando    = "desconocido";
+    resp.text       = "";
+    resp.error      = "";
 
     if (WiFi.status() != WL_CONNECTED) {
-        fallo.error = "WiFi desconectado, no se puede enviar el audio.";
-        return fallo;
+        resp.error = "WiFi desconectado.";
+        return resp;
     }
 
     WiFiClient client;
     HTTPClient http;
     if (!http.begin(client, serverUrl)) {
-        fallo.error = "No se pudo iniciar la conexion HTTP hacia el servidor.";
-        return fallo;
+        resp.error = "No se pudo iniciar conexion HTTP.";
+        return resp;
     }
+
+    // Coincidencia exacta con las cabeceras minúsculas que envía tu PHP
+    const char *headerKeys[] = {"status", "command", "text"};
+    http.collectHeaders(headerKeys, 3);
 
     const String boundary = "----ESP32Boundary7d8f3a2b1c";
     http.addHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
@@ -293,19 +325,16 @@ RespuestaTranscripcion enviarWAV(const char* serverUrl) {
     String head = "--" + boundary + "\r\n";
     head += "Content-Disposition: form-data; name=\"audio\"; filename=\"audio.wav\"\r\n";
     head += "Content-Type: audio/wav\r\n\r\n";
-
     String tail = "\r\n--" + boundary + "--\r\n";
 
     size_t totalSize = head.length() + WAV_HEADER_SIZE + wavDataSize + tail.length();
 
     uint8_t* payload = (uint8_t*)ps_malloc(totalSize);
-    if (!payload) {
-        payload = (uint8_t*)malloc(totalSize);
-    }
+    if (!payload) payload = (uint8_t*)malloc(totalSize);
     if (!payload) {
         http.end();
-        fallo.error = "Sin memoria PSRAM/RAM para armar el payload HTTP.";
-        return fallo;
+        resp.error = "Sin memoria para payload HTTP.";
+        return resp;
     }
 
     size_t offset = 0;
@@ -316,12 +345,35 @@ RespuestaTranscripcion enviarWAV(const char* serverUrl) {
     memcpy(payload + offset, tail.c_str(), tail.length());
 
     int httpResponseCode = http.POST(payload, totalSize);
-    String responseBody  = (httpResponseCode > 0) ? http.getString() : http.errorToString(httpResponseCode);
+    resp.codigoHttp = httpResponseCode;
+
+    if (httpResponseCode > 0) {
+        // Leer metadatos usando las mismas claves que configuramos en collectHeaders
+        resp.status  = http.header("status");
+        resp.comando = http.header("command");
+        resp.text    = urlDecode(http.header("text"));
+
+        if (resp.status.length() == 0) resp.status = (httpResponseCode == 200) ? "success" : "error";
+        if (resp.comando.length() == 0) resp.comando = "desconocido";
+
+        if (httpResponseCode == 200) { // O validando resp.status == "success"
+            resp.exito = true;
+            // Transmitir y reproducir al instante el audio crudo PCM recibido hacia el MAX98357A
+            WiFiClient& streamClient = http.getStream();
+            reproducirStreamAudio(streamClient);
+        } else {
+            resp.exito = false;
+            resp.error = http.getString();
+        }
+    } else {
+        resp.exito = false;
+        resp.status = "error";
+        resp.error = http.errorToString(httpResponseCode);
+    }
 
     http.end();
     free(payload);
-
-    return parsearRespuestaServidor(httpResponseCode, responseBody);
+    return resp;
 }
 
 // Orquesta la grabación de los x segundos (con callback opcional de barra de progreso) y el envío al servidor

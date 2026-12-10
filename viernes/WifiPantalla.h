@@ -48,7 +48,7 @@ struct CredencialConocida {
 };
 
 CredencialConocida redesConocidas[] = {
-  {"INFINITUM0E3C", "kPEyE7hSKQ"}
+  // {"INFINITUM0E3C", "kPEyE7hSKQ"}
 };
 const int NUM_CONOCIDAS = sizeof(redesConocidas) / sizeof(redesConocidas[0]);
 
@@ -778,7 +778,7 @@ void configurarPantallaYRed() {
   digitalWrite(LCD_PWR, HIGH);
 
   tft.init();
-  tft.setRotation(1); // Horizontal (320x170)
+  tft.setRotation(3); // Horizontal (320x170)
   tft.fillScreen(FONDO);
 
   pinMode(LCD_BL, OUTPUT);
@@ -789,6 +789,11 @@ void configurarPantallaYRed() {
 
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
+
+  preferencias.begin("wifi_data", false);
+  preferencias.putString("ssid", "wl-fmat-ccei");
+  preferencias.putString("pass", "");
+  preferencias.end();
 
   preferencias.begin("wifi_data", true); // true = modo solo lectura
   String ssidGuardado = preferencias.getString("ssid", "");
